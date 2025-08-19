@@ -1,0 +1,282 @@
+<!-- index.html - only the <script> part is changed -->
+
+    <!DOCTYPE html>
+    <html lang="en">
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>Emotion Detector</title>
+        <style>
+            body {
+                font-family: Arial, sans-serif;
+                display: flex;
+                flex-direction: column;
+                align-items: center;
+                justify-content: center;
+                min-height: 100vh;
+                background-color: #f4f4f4;
+                margin: 0;
+                padding: 20px;
+                box-sizing: border-box;
+            }
+            .container {
+                background-color: #fff;
+                padding: 30px;
+                border-radius: 8px;
+                box-shadow: 0 4px 10px rgba(0, 0, 0, 0.1);
+                width: 100%;
+                max-width: 600px;
+                text-align: center;
+            }
+            h1 {
+                color: #333;
+                margin-bottom: 25px;
+            }
+            button {
+                padding: 12px 25px;
+                font-size: 16px;
+                border: none;
+                border-radius: 5px;
+                cursor: pointer;
+                margin: 10px;
+                transition: background-color 0.3s ease;
+            }
+            button#recordButton {
+                background-color: #4CAF50;
+                color: white;
+            }
+            button#recordButton.recording {
+                background-color: #f44336;
+            }
+            button#stopButton {
+                background-color: #2196F3;
+                color: white;
+            }
+            button#stopButton:disabled {
+                background-color: #ccc;
+                cursor: not-allowed;
+            }
+            input[type="file"] {
+                margin: 20px 0;
+                padding: 10px;
+                border: 1px solid #ddd;
+                border-radius: 5px;
+                width: calc(100% - 22px);
+                box-sizing: border-box;
+            }
+            #result {
+                margin-top: 25px;
+                padding: 15px;
+                border: 1px solid #eee;
+                border-radius: 5px;
+                background-color: #e9e9e9;
+                text-align: left;
+                word-wrap: break-word; /* To ensure long JSON strings wrap */
+            }
+            #result p {
+                margin: 5px 0;
+            }
+            .loading-spinner {
+                border: 4px solid rgba(0, 0, 0, 0.1);
+                border-left: 4px solid #3498db;
+                border-radius: 50%;
+                width: 30px;
+                height: 30px;
+                animation: spin 1s linear infinite;
+                display: none; /* Hidden by default */
+                margin: 20px auto;
+            }
+            @keyframes spin {
+                0% { transform: rotate(0deg); }
+                100% { transform: rotate(360deg); }
+            }
+            .audio-player {
+                margin-top: 15px;
+            }
+            .message-box {
+                color: red;
+                margin-top: 10px;
+                font-weight: bold;
+            }
+        </style>
+    </head>
+    <body>
+        <div class="container">
+            <h1>Audio Emotion Detector</h1>
+    
+            <h2>Record your voice:</h2>
+            <button id="recordButton">Record</button>
+            <button id="stopButton" disabled>Stop & Analyze</button>
+            <div class="audio-player">
+                <audio id="audioPlayback" controls style="width: 100%; display: none;"></audio>
+            </div>
+            <p class="message-box" id="microphoneStatus"></p> <!-- New message for microphone status -->
+    
+            <h2>Or upload an audio file:</h2>
+            <input type="file" id="audioUpload" accept="audio/*">
+            <button id="uploadButton">Upload & Analyze</button>
+    
+            <div class="loading-spinner" id="loadingSpinner"></div>
+            <div id="result">
+                <p><strong>Predicted Emotion:</strong> <span id="predictedEmotion">N/A</span></p>
+                <p><strong>Probabilities:</strong> <pre id="probabilities"></pre></p>
+                <p class="message-box" id="errorMessage"></p>
+            </div>
+        </div>
+    
+        <script>
+            const recordButton = document.getElementById('recordButton');
+            const stopButton = document.getElementById('stopButton');
+            const audioPlayback = document.getElementById('audioPlayback');
+            const audioUpload = document.getElementById('audioUpload');
+            const uploadButton = document.getElementById('uploadButton');
+            const predictedEmotionSpan = document.getElementById('predictedEmotion');
+            const probabilitiesPre = document.getElementById('probabilities');
+            const loadingSpinner = document.getElementById('loadingSpinner');
+            const errorMessage = document.getElementById('errorMessage');
+            const microphoneStatus = document.getElementById('microphoneStatus'); // New element
+    
+            let mediaRecorder;
+            let audioChunks = [];
+            let audioBlob; // To store the recorded audio Blob
+            let audioMimeType = 'audio/webm'; // Default to webm, generally well supported
+    
+            // Check for supported MIME types
+            if (MediaRecorder.isTypeSupported('audio/wav')) {
+                audioMimeType = 'audio/wav';
+            } else if (MediaRecorder.isTypeSupported('audio/mp4')) { // Some browsers might support mp4
+                audioMimeType = 'audio/mp4';
+            }
+            // If none supported, it will default to 'audio/webm' or whatever the browser chooses if no type is given.
+            console.log(`Using audio MIME type: ${audioMimeType}`);
+    
+    
+            // --- Utility Functions ---
+            function showLoading() {
+                loadingSpinner.style.display = 'block';
+                predictedEmotionSpan.textContent = 'Analyzing...';
+                probabilitiesPre.textContent = '';
+                errorMessage.textContent = '';
+                microphoneStatus.textContent = ''; // Clear microphone status
+            }
+    
+            function hideLoading() {
+                loadingSpinner.style.display = 'none';
+            }
+    
+            function displayResult(emotion, probabilities) {
+                predictedEmotionSpan.textContent = emotion;
+                probabilitiesPre.textContent = JSON.stringify(probabilities, null, 2); // Pretty print JSON
+                errorMessage.textContent = '';
+            }
+    
+            function displayError(message) {
+                errorMessage.textContent = `Error: ${message}`;
+                predictedEmotionSpan.textContent = 'Failed to analyze';
+                probabilitiesPre.textContent = '';
+            }
+    
+            async function sendAudioToServer(audioFile) {
+                showLoading();
+                const formData = new FormData();
+                formData.append('audio', audioFile, 'audio.wav'); // Filename for backend, type doesn't matter too much here
+    
+                try {
+                    const response = await fetch('http://127.0.0.1:5000/predict_emotion', {
+                        method: 'POST',
+                        body: formData,
+                    });
+    
+                    const data = await response.json();
+    
+                    if (response.ok) {
+                        displayResult(data.emotion, data.probabilities);
+                    } else {
+                        displayError(data.error || 'Unknown error from server');
+                    }
+                } catch (error) {
+                    console.error('Network or server error:', error);
+                    displayError('Could not connect to the server or process audio. Is the backend running?');
+                } finally {
+                    hideLoading();
+                }
+            }
+    
+            // --- Record Audio Functionality ---
+            recordButton.addEventListener('click', async () => {
+                audioChunks = [];
+                audioPlayback.style.display = 'none'; // Hide player during recording
+                predictedEmotionSpan.textContent = 'N/A';
+                probabilitiesPre.textContent = '';
+                errorMessage.textContent = '';
+                microphoneStatus.textContent = 'Requesting microphone access...';
+    
+                try {
+                    // Request microphone access
+                    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                    microphoneStatus.textContent = 'Microphone access granted. Recording...';
+    
+                    mediaRecorder = new MediaRecorder(stream, { mimeType: audioMimeType });
+    
+                    mediaRecorder.ondataavailable = (event) => {
+                        audioChunks.push(event.data);
+                    };
+    
+                    mediaRecorder.onstop = () => {
+                        audioBlob = new Blob(audioChunks, { type: mediaRecorder.mimeType });
+                        const audioUrl = URL.createObjectURL(audioBlob);
+                        audioPlayback.src = audioUrl;
+                        audioPlayback.style.display = 'block'; // Show player after recording
+                        microphoneStatus.textContent = 'Recording stopped. Analyzing...';
+    
+                        // Convert Blob to File for FormData
+                        const audioFile = new File([audioBlob], 'recorded_audio.' + audioMimeType.split('/')[1], { type: mediaRecorder.mimeType });
+                        sendAudioToServer(audioFile);
+    
+                        // Stop the stream tracks to turn off mic light
+                        stream.getTracks().forEach(track => track.stop());
+                    };
+    
+                    mediaRecorder.start();
+                    recordButton.classList.add('recording');
+                    recordButton.textContent = 'Recording...';
+                    stopButton.disabled = false;
+                } catch (err) {
+                    console.error('Error accessing microphone:', err);
+                    if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
+                        microphoneStatus.textContent = 'Microphone access denied. Please allow microphone access in your browser settings.';
+                    } else if (err.name === 'NotFoundError') {
+                        microphoneStatus.textContent = 'No microphone found. Please ensure a microphone is connected.';
+                    } else {
+                        microphoneStatus.textContent = `Error accessing microphone: ${err.message}`;
+                    }
+                    displayError('Failed to access microphone. Please check console for details.');
+                }
+            });
+    
+            stopButton.addEventListener('click', () => {
+                if (mediaRecorder && mediaRecorder.state === 'recording') {
+                    mediaRecorder.stop();
+                    recordButton.classList.remove('recording');
+                    recordButton.textContent = 'Record';
+                    stopButton.disabled = true;
+                }
+            });
+    
+            // --- Upload Audio Functionality ---
+            uploadButton.addEventListener('click', () => {
+                const file = audioUpload.files[0];
+                if (file) {
+                    audioPlayback.src = URL.createObjectURL(file);
+                    audioPlayback.style.display = 'block';
+                    microphoneStatus.textContent = ''; // Clear microphone status
+                    sendAudioToServer(file);
+                } else {
+                    displayError('Please select an audio file to upload.');
+                }
+            });
+    
+        </script>
+    </body>
+    </html>
+    
